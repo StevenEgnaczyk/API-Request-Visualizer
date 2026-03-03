@@ -2,13 +2,14 @@ import { useState, useCallback } from 'react';
 import { Canvas } from './viz/Canvas';
 import { useRequestGenerator } from './viz/useRequestGenerator';
 import { getMaxQueueLengthByEndpoint } from './viz/config';
+import { cancelRequestAtReceiver } from './viz/mockClient';
 
 export default function App() {
   const [requests, setRequests] = useState([]);
   const [isRunning, setIsRunning] = useState(false);
   const [requestIntervalMs, setRequestIntervalMs] = useState(500);
   const [maxQueueLengthByEndpoint] = useState(() => getMaxQueueLengthByEndpoint());
-  const { start, stop } = useRequestGenerator(requests, setRequests, isRunning, requestIntervalMs);
+  const { start, stop } = useRequestGenerator(setRequests, isRunning, requestIntervalMs);
 
   const handleStart = useCallback(() => {
     setIsRunning(true);
@@ -21,7 +22,26 @@ export default function App() {
   }, [stop]);
 
   const handleReset = useCallback(() => {
-    setRequests([]);
+    const now = Date.now();
+    setRequests((prev) =>
+      prev.map((r) => {
+        const outboundDur = r.outboundDurationMs ?? 1000;
+        const arrived = now - r.startTime >= outboundDur;
+        const noResponseYet = r.returnStartTime == null;
+
+        if (!noResponseYet) return r;
+
+        if (arrived) cancelRequestAtReceiver(r.targetEndpointId);
+
+        return {
+          ...r,
+          success: false,
+          returnStartTime: now,
+          startTime: arrived ? r.startTime : now - outboundDur,
+          returnDurationMs: 1,
+        };
+      })
+    );
   }, []);
 
   return (

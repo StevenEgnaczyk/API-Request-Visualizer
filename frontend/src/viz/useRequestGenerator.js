@@ -1,47 +1,56 @@
 import { useCallback, useRef, useEffect } from 'react';
-import { ENDPOINTS, DEFAULT_PATH, OUTBOUND_TRAVEL_MS, RETURN_TRAVEL_MS } from './config';
-import { callMockService } from './mockClient';
-
-let nextId = 0;
+import { ENDPOINTS, OUTBOUND_TRAVEL_MS, RETURN_TRAVEL_MS } from './config';
+import { receiveRequest } from './mockClient';
 
 /**
- * Hook that runs an interval: picks an endpoint, calls the client-side mock service.
- * A request is only added to the viz once the mock resolves, so we know
- * service time and success/failure. The visualization then plays back
- * outbound + return with those known durations for a smooth animation.
+ * Hook that runs an interval: sender only emits a request (outbound). When the request
+ * "arrives" at the receiver (after outbound travel), the receiver determines outcome
+ * and we update the request with success and return timing.
  */
-export function useRequestGenerator(requests, setRequests, isRunning, intervalMs = 1500) {
-  const endpointIndex = useRef(0);
+export function useRequestGenerator(setRequests, isRunning, intervalMs = 1500) {
+
+  /* Indexes which don't re-render when the value changes */
+  const requestCountRef = useRef(0);
   const intervalRef = useRef(null);
 
+  /**
+   * Decides whether or not to send a request to an endpoint based on popularity.
+   * @returns {void}
+   */
   const tick = useCallback(() => {
     const endpoints = ENDPOINTS;
+
+    /* If there are no endpoints, don't send any requests */
     if (endpoints.length === 0) return;
-    const index = endpointIndex.current % endpoints.length;
-    endpointIndex.current += 1;
-    const endpoint = endpoints[index];
-    const id = `req-${nextId++}`;
-    const pathOffset = (Math.random() - 0.5) * 2;
 
-    callMockService(endpoint.id, DEFAULT_PATH).then((result) => {
-      addVisualizationRequest(setRequests, id, endpoint.id, pathOffset, result.serviceTimeMs, result.success);
+    /* Loop through endpoints and decide whether or not to send a request based on popularity. If so, send it. */
+    endpoints.forEach((endpoint) => {
+      const shouldSendRequest = Math.random() < endpoint.popularity;
+      if (shouldSendRequest) {
+        sendRequest(setRequests, requestCountRef.current, endpoint.id);
+        requestCountRef.current++;
+      }
     });
-  }, [setRequests]);
+  }, [
+    setRequests,  // Recreate if setRequests function changes
+  ]);
 
+  /**
+   * Starts the request generator. If already running, does nothing.
+   * Fires an immediate tick, then repeats on teh configured interval.
+   * @returns {void}
+   */
   const start = useCallback(() => {
     if (intervalRef.current) return;
     tick();
     intervalRef.current = setInterval(tick, intervalMs);
-  }, [tick, intervalMs]);
-
-  const stop = useCallback(() => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-  }, []);
+  }, [
+    tick,       // Recreate if tick function changes
+    intervalMs  // Recreate if interval changes
+  ]);
 
   useEffect(() => {
+    /* If the request generator is not running, stop the interval */
     if (!isRunning) {
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
@@ -49,28 +58,27 @@ export function useRequestGenerator(requests, setRequests, isRunning, intervalMs
       }
       return;
     }
-    if (!intervalRef.current) return;
-    clearInterval(intervalRef.current);
+    /* If the request generator is running, start the interval */
+    tick();
+    if (intervalRef.current) clearInterval(intervalRef.current);
     intervalRef.current = setInterval(tick, intervalMs);
+    return () => {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    };
   }, [isRunning, intervalMs, tick]);
 
   return { start, stop };
 }
 
 /**
- * Add a single request to the viz only after we know the outcome.
- * Travel time (outbound and return) is fixed so the animation is watchable.
- * The only variable is service time: how long the request was "at" the server (from mock).
+ * Sender: add an outbound request to a target endpoint.
+ * When it "arrives" (after OUTBOUND_TRAVEL_MS), the receiver will process it and return the result.
  */
-function addVisualizationRequest(setRequests, id, targetEndpointId, pathOffset, serviceTimeMs, success) {
+function sendRequest(setRequests, id, targetEndpointId, pathOffset) {
   const now = Date.now();
-  const outboundDurationMs = OUTBOUND_TRAVEL_MS;
-  const displayServiceMs = success
-    ? serviceTimeMs
-    : Math.min(serviceTimeMs, 4000); // cap failed so animation doesn't hang
-  const returnStartTime = now + outboundDurationMs + displayServiceMs;
-  const returnDurationMs = RETURN_TRAVEL_MS;
-
   setRequests((prev) => [
     ...prev,
     {
@@ -78,11 +86,21 @@ function addVisualizationRequest(setRequests, id, targetEndpointId, pathOffset, 
       targetEndpointId,
       phase: 'outbound',
       startTime: now,
-      returnStartTime,
-      outboundDurationMs,
-      returnDurationMs,
-      success,
+      returnStartTime: null,
+      outboundDurationMs: OUTBOUND_TRAVEL_MS,
+      returnDurationMs: RETURN_TRAVEL_MS,
+      success: null,
       pathOffset,
     },
   ]);
+
+  setTimeout(() => {
+    const { success, serviceTimeMs } = receiveRequest(targetEndpointId);
+    const returnStartTime = Date.now() + serviceTimeMs;
+    setRequests((prev) =>
+      prev.map((r) =>
+        r.id === id ? { ...r, success, returnStartTime, returnDurationMs: RETURN_TRAVEL_MS } : r
+      )
+    );
+  }, OUTBOUND_TRAVEL_MS);
 }

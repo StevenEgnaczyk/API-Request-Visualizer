@@ -1,6 +1,6 @@
 /**
- * Client-side mock "request": simulates latency, failure rate, and queue penalty.
- * No fetch; returns a promise that resolves with { success, serviceTimeMs } after delay.
+ * Receiver (service) simulation: outcome is determined when a request *arrives* at the receiver.
+ * In-flight is incremented on arrival and decremented when the response is "sent" (after service time).
  */
 
 import { getServiceConfig } from './config';
@@ -14,15 +14,14 @@ function getInFlight(serviceId) {
 }
 
 /**
- * Simulate a request to a mock service. Resolves with { success, serviceTimeMs }.
- * @param {string} serviceId
- * @param {string} [_path] - optional, for future path-based responses
- * @returns {Promise<{ success: boolean, serviceTimeMs: number }>}
+ * Called when a request arrives at the receiver. The receiver decides service time and success.
+ * Increments in-flight, computes latency + queue penalty and success, schedules decrement when
+ * the response is sent (after serviceTimeMs), returns { success, serviceTimeMs }.
  */
-export function callMockService(serviceId, _path) {
+export function receiveRequest(serviceId) {
   const config = getServiceConfig(serviceId);
   if (!config) {
-    return Promise.resolve({ success: false, serviceTimeMs: 0 });
+    return { success: false, serviceTimeMs: 0 };
   }
 
   inFlightByService[serviceId] = getInFlight(serviceId) + 1;
@@ -32,20 +31,30 @@ export function callMockService(serviceId, _path) {
   const failureRate = config.failureRate ?? 0;
   const maxQueueLength = config.maxQueueLength ?? Infinity;
 
-  let delayMs = minMs + Math.random() * (maxMs - minMs);
+  let serviceTimeMs = minMs + Math.random() * (maxMs - minMs);
   if (maxQueueLength !== Infinity) {
     const overCapacity = Math.max(0, inFlight - maxQueueLength);
-    delayMs += overCapacity * QUEUE_PENALTY_MS;
+    serviceTimeMs += overCapacity * QUEUE_PENALTY_MS;
   }
 
   const success = Math.random() >= failureRate;
+  const displayServiceMs = success ? serviceTimeMs : Math.min(serviceTimeMs, 4000);
 
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      if (inFlightByService[serviceId] != null && inFlightByService[serviceId] > 0) {
-        inFlightByService[serviceId]--;
-      }
-      resolve({ success, serviceTimeMs: delayMs });
-    }, delayMs);
-  });
+  setTimeout(() => {
+    if (inFlightByService[serviceId] != null && inFlightByService[serviceId] > 0) {
+      inFlightByService[serviceId]--;
+    }
+  }, displayServiceMs);
+
+  return { success, serviceTimeMs: displayServiceMs };
+}
+
+/**
+ * Called when Reset cancels a request that was at the receiver (e.g. before it completed).
+ * Decrements in-flight so the receiver's queue count stays correct.
+ */
+export function cancelRequestAtReceiver(serviceId) {
+  if (inFlightByService[serviceId] != null && inFlightByService[serviceId] > 0) {
+    inFlightByService[serviceId]--;
+  }
 }

@@ -5,10 +5,12 @@ import { lerpWithVariance } from './geometry';
 const NODE_RADIUS = 50;
 const REQUEST_DOT_RADIUS = 10;
 const MARGIN = 48;
+
 /** Vertical offset: outbound lane slightly higher, return lane slightly lower (px). */
 const LANE_OFFSET_Y = 12;
+
 /** Max radius of the queue ball inside each receiver (at capacity). */
-const MAX_QUEUE_BALL_RADIUS = 32;
+const MAX_QUEUE_BALL_RADIUS = 50;
 
 function getNodePositions(width, height) {
   const leftX = MARGIN + NODE_RADIUS;
@@ -133,7 +135,7 @@ export function Canvas({ requests, setRequests, maxQueueLengthByEndpoint = {} })
 
         const outboundDur = req.outboundDurationMs ?? 300;
         const returnDur = req.returnDurationMs ?? 300;
-        const returnStart = req.returnStartTime ?? now;
+        const returnStart = req.returnStartTime ?? Infinity;
         const stillFlyingOutbound = now < returnStart;
 
         if (stillFlyingOutbound) {
